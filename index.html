@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark"><meta name="robots" content="noindex,nofollow,noarchive,noimageindex">
+<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';connect-src 'self';img-src data: blob:;media-src data: blob:;object-src 'none';base-uri 'none';form-action 'none'">
+<title>逐帧放映室</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101112;color:#f1f2ec;font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+#gate{max-width:420px;width:90%;margin:18vh auto 0;padding:27px;background:#1b1c1e;border:1px solid #323334;border-radius:20px}
+#gate h1{font-size:25px;margin:0 0 12px;letter-spacing:1px}#gate h1 span{color:#d5ff51;margin-right:10px}
+#gate p{color:#c2c5c4;margin:8px 0 20px}#gate input,#gate button,#net button{font:inherit;border:0;border-radius:9px;padding:11px;width:100%}#gate input{background:#111214;color:#fff;margin-bottom:12px}
+#gate button,#net button{cursor:pointer;background:#d5ff51;color:#131411;font-weight:650}#gate small{display:block;color:#94989d;margin-top:18px}
+#net{position:fixed;z-index:99;bottom:12px;left:50%;transform:translateX(-50%);width:max-content;max-width:95%;font-size:13px;color:#d5ff51;background:#111e;padding:8px 16px;border-radius:16px;box-shadow:0 3px 20px #0002;pointer-events:none}
+#net button{width:auto;padding:3px 10px;pointer-events:auto;margin-left:5px}#bar{height:3px;background:#d5ff51;position:fixed;top:0;left:0;z-index:50;transition:width .15s}
+[hidden]{display:none!important}
+</style></head>
+<body><div id="gate"><h1><span>▶</span>逐帧放映室</h1><p id="status">正在准备画面…</p>
+<form id="open" hidden><input autocomplete="off" type="password" id="key" placeholder="粘贴完整链接或查看码" aria-label="查看码"><button>打开作品</button></form>
+<noscript>请复制完整网址，用支持 JavaScript 的浏览器打开。</noscript><small>请只把完整链接分享给想邀请的人。</small></div>
+<div id="net" role="status" hidden></div><div id="bar" style="width:0"></div><div id="mount"></div>
+<script>
+(async function(){
+ const by=id=>document.getElementById(id),form=by('open'),status=by('status'),net=by('net'),bar=by('bar');
+ let code=location.hash.slice(1).split(/[?&]/)[0],secret;
+ function ask(s){status.textContent=s;form.hidden=false}
+ form.onsubmit=e=>{e.preventDefault();const s=by('key').value.trim().split('#').pop().split(/[?&]/)[0];if(/^[a-fA-F0-9]{32}$/.test(s)){location.hash=s;location.reload()}else ask('链接不完整。请粘贴包含 # 和后面 32 位查看码的原链接。')};
+ window.addEventListener('hashchange',()=>location.reload());
+ if(!/^[a-fA-F0-9]{32}$/.test(code)){ask('需要完整分享链接。请复制原链接，保留 # 后面的内容，或在下方输入查看码。');return}
+ if(!window.crypto||!crypto.subtle){status.textContent='当前预览器无法打开加密网页。请复制完整链接，在系统浏览器打开。';return}
+ let finished=0;
+ async function read(file){
+  let err;
+  for(let n=0;n<3;n++){
+   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),32000);
+   try{
+    const res=await fetch('./'+file,{signal:ctrl.signal,credentials:'omit',referrerPolicy:'no-referrer'});
+    if(!res.ok)throw Error('HTTP '+res.status);
+    const bytes=new Uint8Array(await res.arrayBuffer());
+    const out=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(0,12),additionalData:new TextEncoder().encode(file)},secret,bytes.subarray(12));
+    finished++;bar.style.width=finished*100/9+'%';
+    return new Uint8Array(out);
+   }catch(e){err=e;if(e.name==='OperationError')break;await new Promise(r=>setTimeout(r,400*(n+1)))}finally{clearTimeout(timer)}
+  }
+  throw err
+ }
+ try{
+  const raw=new Uint8Array(code.match(/../g).map(v=>parseInt(v,16)));
+  secret=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);raw.fill(0);
+  const payload=JSON.parse(new TextDecoder().decode(await read('start.bin')));
+  const bins=new Map(),urls=[];urls[338]='data:image/webp;base64,'+payload.data.cover;
+  let pending=0;
+  const sizes=payload.data.sizes;
+  function progress(){
+   if(finished===9){window.project.buffered=true;bar.hidden=net.hidden=true;return}
+   net.hidden=false;net.textContent='画面加载中  '+Math.round(finished/9*100)+'%　·　可以先选人';
+  }
+  async function block(n){
+   if(!bins.has(n))bins.set(n,(async()=>{
+    const d=await read('part'+n+'.bin');let p=0;
+    for(let i=n*54;i<Math.min((n+1)*54,430);i++){
+     if(i!==338)urls[i]=URL.createObjectURL(new Blob([d.subarray(p,p+sizes[i])],{type:'image/webp'}));p+=sizes[i];
+    }
+    if(p!==d.length)throw Error('size');progress()
+   })().catch(e=>{bins.delete(n);throw e}));
+   return bins.get(n)
+  }
+  function retry(){net.hidden=false;net.textContent='连接中断，部分画面未载入。';const b=document.createElement('button');b.textContent='重试';b.onclick=()=>location.reload();net.appendChild(b)}
+  window.project={data:payload.data,frame:async i=>{if(!urls[i])await block(Math.floor(i/54));return urls[i]},ready:false};
+  by('mount').innerHTML=payload.html;
+  const js=document.createElement('script');js.textContent=payload.js;document.body.appendChild(js);
+  if(!window.project.ready){by('mount').hidden=true;status.textContent='当前预览器不兼容，请复制完整链接到新版浏览器打开。';return}
+  by('gate').hidden=true;document.title=payload.title;progress();
+  const queue=[6,0,7,1,2,3,4,5];
+  async function worker(){while(queue.length)await block(queue.shift())}
+  const result=await Promise.allSettled([worker(),worker(),worker()]);
+  if(result.some(x=>x.status==='rejected')&&finished<9)retry()
+ }catch(e){
+  if(e.name==='OperationError')ask('查看码有误。请重新粘贴发给你的完整链接。');
+  else {status.textContent='暂时无法载入。请检查网络后重试，或用手机浏览器打开完整链接。';const b=document.createElement('button');b.textContent='重新加载';b.onclick=()=>location.reload();by('gate').appendChild(b)}
+ }
+})();
+</script></body></html>
